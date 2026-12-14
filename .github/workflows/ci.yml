@@ -1,0 +1,64 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  secrets-and-flags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: gitleaks (whole history)
+        uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+      - name: Flag gate - only dummy flags may exist
+        run: |
+          bad=$(find . -path ./.git -prune -o -type f -name flag -print | xargs grep -L '^TOSS{dummy_flag_' || true)
+          [ -z "$bad" ] || { echo "non-dummy flag file(s): $bad"; exit 1; }
+          ! grep -rIE 'pwnable\.kr\{|^[A-Za-z0-9_ !]+_(is|are)_[A-Za-z0-9_ !]{6,}$' --exclude-dir=.git .
+
+  config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose config
+        run: docker compose config -q
+      - name: Prometheus config
+        run: docker run --rm -v "$PWD/observability:/c" --entrypoint promtool prom/prometheus:v3.1.0 check config /c/prometheus.yml
+      - name: nginx L4 config
+        run: |
+          docker network create chall-ci
+          docker run --rm --network chall-ci --add-host fd:127.0.0.1 --add-host pyecho:127.0.0.1 \
+            --add-host bof:127.0.0.1 --add-host kernel:127.0.0.1 \
+            -v "$PWD/gateway/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:1.27-alpine nginx -t
+      - name: Python (healer, log shipper self-test)
+        run: |
+          python3 -m py_compile healer/healer.py challenges/pyecho/server.py gateway/host/l4-log-shipper.py
+          SELFTEST=1 python3 gateway/host/l4-log-shipper.py
+      - name: shellcheck
+        run: shellcheck chaos/*.sh challenges/kernel/start.sh
+      - name: ansible-lint + syntax-check
+        run: |
+          pip install -q ansible-core ansible-lint
+          ansible-lint automation-ansible/*.yml
+          for p in automation-ansible/*.yml; do ansible-playbook -i automation-ansible/inventory.ini "$p" --syntax-check; done
+
+  e2e:
+    # Full local reproduction on the runner: build, inject faults, assert recovery + containment.
+    needs: config
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Up
+        run: docker compose up -d --build
+      - name: Install ansible
+        run: pip install -q ansible-core
+      - name: Escape containment
+        run: ansible-playbook automation-ansible/escape_test.yml
+      - name: Self-healing (OOM + guest kernel panic)
+        run: ansible-playbook automation-ansible/heal_test.yml
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200

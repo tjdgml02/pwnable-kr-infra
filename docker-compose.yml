@@ -1,0 +1,105 @@
+# Local reproduction of the pwnable.kr challenge plane + observability plane.
+#   docker compose up -d --build      ->  Grafana: http://127.0.0.1:3000 (admin / see .env.example)
+# Everything is published on 127.0.0.1 only (prod: mgmt ports loopback + SSH tunnel).
+name: toss
+
+x-chall: &chall                       # baseline hardening shared by every challenge container
+  restart: "no"                       # recovery is owned by the healer (E2E check + circuit breaker)
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 100
+  cpus: 1.0
+  mem_limit: 1g
+  memswap_limit: 1g                   # = mem_limit -> no swap, OOM is real
+  logging: {driver: json-file, options: {max-size: "50m", max-file: "3"}}
+  networks: [chall]
+
+services:
+  fd:
+    <<: *chall
+    build: challenges/fd
+    cap_add: [SETUID, SETGID]         # root -> player uid drop only
+    security_opt: []                  # setgid-binary category: see challenges/fd/Dockerfile
+    labels: {toss.chall: "1", toss.port: "10001", toss.role: challenge}
+  pyecho:
+    <<: *chall
+    build: challenges/pyecho
+    mem_limit: 256m                   # smaller limit so chaos/oom.sh trips it quickly
+    memswap_limit: 256m
+    labels: {toss.chall: "1", toss.port: "10002", toss.role: challenge}
+  bof:
+    <<: *chall
+    build: challenges/bof
+    labels: {toss.chall: "1", toss.port: "10003", toss.role: challenge}
+  kernel:
+    <<: *chall
+    build: challenges/kernel
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m", "/run/vm:rw,noexec,nosuid,uid=10056,mode=0700"]
+    labels: {toss.chall: "1", toss.port: "10004", toss.grace: "90", toss.role: challenge}
+
+  gateway:                            # nginx L4 stream proxy (prod: on EC2, not containerized)
+    image: nginx:1.27-alpine
+    volumes: ["./gateway/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["127.0.0.1:10001-10004:10001-10004"]
+    networks: [chall, edge]
+    labels: {toss.role: gateway}
+    restart: unless-stopped
+
+  healer:
+    build: healer
+    environment:
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [chall]
+    labels: {toss.role: healer}
+    restart: unless-stopped
+
+  # ---- observability plane (prod: separate Saturn host) ----
+  loki:
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes: ["./observability/loki.yml:/etc/loki/loki.yml:ro", "loki:/loki"]
+    ports: ["127.0.0.1:3100:3100"]
+    networks: [edge]
+    restart: unless-stopped
+  promtail:
+    image: grafana/promtail:3.3.2
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./observability/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [edge]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: ["./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9091:9090"]
+    networks: [edge]
+    restart: unless-stopped
+  blackbox:
+    image: prom/blackbox-exporter:v0.25.0
+    networks: [edge]
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"   # read-only viewer; port is bound to 127.0.0.1 only
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/toss.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [edge]
+    restart: unless-stopped
+
+networks:
+  chall:
+    internal: true                    # challenges have NO egress: no internet, no host LAN
+  edge: {}
+
+volumes:
+  loki: {}

@@ -1,0 +1,8 @@
+# fd
+
+Mommy! what is a file descriptor in Linux?
+
+## Remote
+
+Direct connection: `nc <GATEWAY_HOST> 10001`
+

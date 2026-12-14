@@ -1,0 +1,11 @@
+# bof
+
+Nana told me that buffer overflow is one of the most common software vulnerability. Is that true?
+
+## Remote
+
+Direct connection: `nc <GATEWAY_HOST> 10003`
+
+bof binary is running at "nc <GATEWAY_HOST> 10003" under bof_pwn privilege.
+get shell and read flag
+

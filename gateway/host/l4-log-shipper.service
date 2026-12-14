@@ -1,0 +1,21 @@
+[Unit]
+Description=nginx L4 access log -> Loki shipper
+After=network-online.target nginx.service
+
+[Service]
+ExecStart=/usr/bin/python3 -u /opt/l4-log-shipper/l4-log-shipper.py
+Environment=LOKI_URL=http://127.0.0.1:3100
+DynamicUser=yes
+SupplementaryGroups=adm
+Restart=always
+RestartSec=5
+# Hard ceiling on a 1.8 GiB box: the shipper can never take memory from nginx/backend.
+MemoryMax=32M
+CPUQuota=20%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/log/nginx
+
+[Install]
+WantedBy=multi-user.target

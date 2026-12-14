@@ -1,0 +1,21 @@
+# Production stream block on the Gateway EC2 (rendered by automation-ansible/gateway.yml).
+# ONE event-driven nginx replaces 59 `pluto-port-proxy@<port>.service` socat units.
+stream {
+    log_format l4 escape=json '{"ts":"$time_iso8601","client":"$remote_addr","port":$server_port,'
+                              '"upstream":"$upstream_addr","status":$status,"sent":$bytes_sent,'
+                              '"recv":$bytes_received,"session_s":$session_time}';
+    access_log /var/log/nginx/l4_access.log l4 buffer=32k flush=5s;
+
+    limit_conn_zone $binary_remote_addr zone=per_ip:10m;
+    limit_conn per_ip {{ l4_limit_conn_per_ip }};
+    limit_conn_log_level warn;
+
+    proxy_connect_timeout 5s;
+    proxy_timeout 600s;
+
+    server {
+        listen {{ l4_port_range }};       # 10001-10059: same port on the compute node
+        listen {{ l4_extra_port }};
+        proxy_pass {{ compute_host }}:$server_port;
+    }
+}

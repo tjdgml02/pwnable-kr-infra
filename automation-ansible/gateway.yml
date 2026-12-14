@@ -1,0 +1,73 @@
+# IaC for the Gateway node (AWS EC2 t4g.small, arm64, Ubuntu). Idempotent.
+#   ansible-playbook -i automation-ansible/inventory.ini automation-ansible/gateway.yml --check --diff
+# Codifies troubleshooting #1 (swap + sysctl + single nginx L4 proxy replacing 59 socat units)
+# and #2 (L4 log shipping under a 32M memory cap).
+- name: Gateway node hardening + L4 proxy
+  hosts: gateway
+  become: true
+  vars:
+    swap_file: /swapfile
+    swap_size_mb: 2048
+    compute_host: "{{ lookup('env', 'COMPUTE_HOST') | default('<COMPUTE_HOST>', true) }}"
+    l4_port_range: "10001-10059"
+    l4_extra_port: 31337
+    l4_limit_conn_per_ip: 10
+    host_files: "{{ playbook_dir }}/../gateway/host"
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.systemd: {name: nginx, state: reloaded}
+    - name: Apply sysctl
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+    - name: Restart shipper
+      ansible.builtin.systemd: {name: l4-log-shipper, state: restarted, daemon_reload: true}
+  tasks:
+    # ---- memory: 2 GiB swap as an OOM airbag ----
+    - name: Create swap file
+      ansible.builtin.command: "fallocate -l {{ swap_size_mb }}M {{ swap_file }}"
+      args: {creates: "{{ swap_file }}"}
+      register: swap_created
+    - name: Swap file permissions
+      ansible.builtin.file: {path: "{{ swap_file }}", mode: "0600"}
+    - name: Format and enable swap  # noqa: no-handler
+      ansible.builtin.shell: "mkswap {{ swap_file }} && swapon {{ swap_file }}"
+      when: swap_created is changed
+      changed_when: true
+    - name: Persist swap in fstab
+      ansible.builtin.lineinfile: {path: /etc/fstab, line: "{{ swap_file }} none swap sw 0 0"}
+
+    # ---- kernel: swappiness + auto-reboot on panic ----
+    - name: Sysctl profile
+      ansible.builtin.copy: {src: "{{ host_files }}/99-pwnable-gateway.conf", dest: /etc/sysctl.d/99-pwnable-gateway.conf, mode: "0644"}
+      notify: Apply sysctl
+
+    # ---- L4 proxy: 59 socat units -> 1 nginx stream ----
+    - name: Install nginx with stream module
+      ansible.builtin.apt: {name: [nginx, libnginx-mod-stream], state: present, update_cache: true}
+    - name: Stream config
+      ansible.builtin.template: {src: "{{ playbook_dir }}/../gateway/nginx/stream-prod.conf.j2", dest: /etc/nginx/stream.conf, mode: "0644"}
+      notify: Reload nginx
+    - name: Include stream config from nginx.conf
+      ansible.builtin.lineinfile: {path: /etc/nginx/nginx.conf, line: "include /etc/nginx/stream.conf;", insertafter: EOF}
+      notify: Reload nginx
+    - name: Validate nginx config before any reload
+      ansible.builtin.command: nginx -t
+      changed_when: false
+    - name: Retire legacy per-port socat units
+      ansible.builtin.systemd: {name: "pluto-port-proxy@{{ item }}.service", state: stopped, enabled: false}
+      loop: "{{ range(10001, 10060) | list + [31337] }}"
+      failed_when: false  # absent on fresh hosts
+    - name: L4 log rotation
+      ansible.builtin.copy: {src: "{{ host_files }}/logrotate-nginx-l4", dest: /etc/logrotate.d/nginx-l4, mode: "0644"}
+
+    # ---- L4 logs -> Loki on the observability node (via SSH tunnel) ----
+    - name: Shipper directory
+      ansible.builtin.file: {path: /opt/l4-log-shipper, state: directory, mode: "0755"}
+    - name: Shipper script
+      ansible.builtin.copy: {src: "{{ host_files }}/l4-log-shipper.py", dest: /opt/l4-log-shipper/l4-log-shipper.py, mode: "0644"}
+      notify: Restart shipper
+    - name: Shipper unit (MemoryMax=32M)
+      ansible.builtin.copy: {src: "{{ host_files }}/l4-log-shipper.service", dest: /etc/systemd/system/l4-log-shipper.service, mode: "0644"}
+      notify: Restart shipper
+    - name: Enable shipper
+      ansible.builtin.systemd: {name: l4-log-shipper, enabled: true, state: started, daemon_reload: true}

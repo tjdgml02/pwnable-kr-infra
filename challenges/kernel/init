@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+echo 'TOSS{dummy_flag_kernel}' > /root/flag
+chmod 400 /root/flag
+echo "[guest] kernel challenge up" > /dev/ttyS2
+
+# Fault-injection hook (ttyS1 is only reachable via a unix socket inside the container).
+( while true; do sh < /dev/ttyS1 > /dev/ttyS1 2>&1; done ) &
+
+stty -F /dev/ttyS0 -echo
+# Player-facing service on ttyS0: answer every line so an E2E check can see the guest is alive.
+while true; do
+  echo "=== [ kernel ] guest kernel alive. flag is root-only: /root/flag ==="
+  read -r line || sleep 1
+done < /dev/ttyS0 > /dev/ttyS0

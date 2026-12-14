@@ -1,0 +1,36 @@
+# Container-escape containment test (local reproduction).
+# Runs chaos/escape_attempts.sh as ROOT inside the least-hardened challenge (fd) and asserts every
+# escape primitive is BLOCKED. Then runs the same script in a legacy-style --privileged container
+# as a baseline, to prove the checks are not vacuous.
+- name: Escape containment test
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir }}/.."
+  tasks:
+    - name: Escape attempts inside hardened toss-fd-1 (as root)
+      ansible.builtin.shell: docker exec -i toss-fd-1 bash -s < chaos/escape_attempts.sh
+      args: {chdir: "{{ root }}"}
+      register: hardened
+      changed_when: false
+
+    - name: Baseline - same attempts in a legacy-style --privileged container
+      ansible.builtin.shell: set -o pipefail; docker run --rm -i --privileged toss-fd bash -s < chaos/escape_attempts.sh | sort -u
+      args: {chdir: "{{ root }}", executable: /bin/bash}
+      register: legacy
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg:
+          - "hardened: {{ hardened.stdout_lines | select('search', 'ALLOWED') | list | length }} ALLOWED (0 expected)"
+          - "legacy --privileged: {{ legacy.stdout_lines | select('search', 'ALLOWED') | list | length }} ALLOWED"
+          - "{{ hardened.stdout_lines }}"
+
+    - name: Every escape primitive must be blocked in the hardened container
+      ansible.builtin.assert:
+        that:
+          - hardened.stdout_lines | select('search', 'ALLOWED') | list | length == 0
+          - hardened.stdout_lines | select('search', 'BLOCKED') | list | length >= 9
+          - legacy.stdout_lines | select('search', 'ALLOWED') | list | length > 0

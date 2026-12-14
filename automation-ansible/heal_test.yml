@@ -1,0 +1,19 @@
+# Fault-injection + self-healing acceptance test (local reproduction).
+#   cd toss && docker compose up -d --build && ansible-playbook automation-ansible/heal_test.yml
+# For each scenario: inject the fault -> healer must log heal_restart + heal_recovered (checked in
+# Loki, i.e. the same data Grafana shows) -> the challenge must answer again THROUGH the gateway.
+- name: Self-healing test (OOM + guest kernel panic)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir }}/.."
+    loki: http://127.0.0.1:3100
+    scenarios:
+      - {name: OOM, container: toss-pyecho-1, port: 10002, expect: pyecho, cause: OOMKilled, inject: chaos/oom.sh}
+      - {name: guest kernel panic, container: toss-kernel-1, port: 10004, expect: alive, cause: "exited", inject: chaos/kernel_panic.sh}
+  tasks:
+    - name: Run scenario
+      ansible.builtin.include_tasks: tasks/heal_scenario.yml
+      loop: "{{ scenarios }}"
+      loop_control: {loop_var: sc, label: "{{ sc.name }}"}
