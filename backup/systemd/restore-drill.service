@@ -8,6 +8,7 @@ Type=oneshot
 # Saturn paths; DB_ROOT_PASSWORD is only for the throwaway restore container.
 Environment=DUMP_DIR=/srv/backup/rds STATE=/var/lib/restore-drill/last_counts.tsv
 Environment=LOKI=http://127.0.0.1:3100
+Environment=REQUIRE_SHA256=1         # rds_dump.sh writes a .sha256 next to every dump
 ExecStart=/opt/toss/backup/saturn_drill.sh
 Nice=10
 IOSchedulingClass=idle

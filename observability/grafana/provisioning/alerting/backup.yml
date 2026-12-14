@@ -1,4 +1,4 @@
-# Restore drill alerts (events come from backup/saturn_drill.sh via Loki {service="backup"}).
+# RDS dump + restore drill alerts (events come from backup/rds/rds_dump.sh and backup/saturn_drill.sh via Loki {service="backup"}).
 apiVersion: 1
 groups:
   - orgId: 1
@@ -6,6 +6,29 @@ groups:
     folder: toss
     interval: 1m
     rules:
+      - uid: rds-dump-missing
+        title: No successful RDS dump in 26h
+        condition: C
+        for: 0m
+        noDataState: Alerting      # no event at all = the dump job stopped
+        execErrState: Alerting
+        annotations:
+          summary: 'Check {service="backup", event="rds_dump_failed"} for the reason'
+        data:
+          - refId: A
+            relativeTimeRange: {from: 93600, to: 0}
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="backup", event="rds_dump_ok"}[26h]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
       - uid: restore-drill-missing
         title: No successful restore drill in 36h
         condition: C

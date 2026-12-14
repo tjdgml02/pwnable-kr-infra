@@ -180,8 +180,28 @@ localhost : ok=14  changed=2  unreachable=0  failed=0
 - 비밀번호는 SSM Parameter Store에서 읽고, 파일에 두지 않아요.
 - *AWS 리소스가 필요해서 이 레포의 CI에서는 실행하지 않아요.*
 
+### 🟦[운영 적용용] RDS 일일 dump → Saturn 보관
+RDS 자동 백업은 같은 AWS 계정 안에 있어서, 계정 자체가 사고 나면 함께 잃어요. 그래서 매일 04:30에 RDS 전체를 **교내 Saturn으로 dump**해 두 번째 사본을 만들어요: [`backup/rds/rds_dump.sh`](backup/rds/rds_dump.sh) + [`systemd/rds-dump.*`](backup/systemd)
+
+| 처리 | 이유 |
+|---|---|
+| `--single-transaction` | 쓰기를 막지 않고 일관된 스냅샷 |
+| 읽기 전용 백업 계정(`SELECT, SHOW VIEW, TRIGGER, EVENT`) + root만 읽는 옵션 파일 | 백업 계정이 새도 데이터를 바꿀 수 없음. 비밀번호는 명령줄·환경변수·이미지에 남지 않음 |
+| `.part`에 쓰고 `-- Dump completed`가 있을 때만 확정 | 중간에 끊긴 파일이 정상 백업처럼 남지 않음 |
+| sha256 + 최근 14개 보관 | 아래 복구 검증이 체크섬을 먼저 확인 |
+| 26시간 동안 성공이 없으면 Grafana 알람 | dump 작업이 조용히 멈춘 것을 감지 |
+
+```bash
+sudo install -m 600 /dev/null /etc/toss/rds-backup.cnf   # [client] host/port/user/password/ssl-mode=REQUIRED
+sudo install -m 755 -D backup/rds/rds_dump.sh -t /opt/toss/backup/rds/
+sudo cp backup/systemd/rds-dump.* /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now rds-dump.timer
+```
+
+로컬 테스트: 데모 MySQL을 RDS 대신 쓰고 같은 읽기 전용 계정으로 3회 실행 → 3회 성공, 보관 개수 정리 동작, sha256 일치. 이어서 아래 복구 검증이 그 dump를 체크섬 확인 후 격리 복구해 통과(64,360행, RTO 51초).
+
 ### 🟦[운영 적용용] Saturn 일일 복구 검증
-운영 RDS 전체 dump는 교내 Saturn 서버에 보관해요. 이 dump가 **실제로 쓸 수 있는지**를 매일 확인해요: [`backup/saturn_drill.sh`](backup/saturn_drill.sh) + [`systemd/`](backup/systemd)
+Saturn에 쌓인 dump가 **실제로 쓸 수 있는지**를 매일 05:30에 확인해요: [`backup/saturn_drill.sh`](backup/saturn_drill.sh) + [`systemd/`](backup/systemd)
 
 | 검사 | 잡아내는 문제 | 실패 사유 |
 |---|---|---|
@@ -192,7 +212,7 @@ localhost : ok=14  changed=2  unreachable=0  failed=0
 | 지난 성공 대비 행 수가 1% 넘게 줄지 않음 | 일부 테이블만 들어간 dump | `table_shrank` |
 | 마지막 풀이 기록이 dump 시각과 48시간 이내 | 오래된 데이터·엉뚱한 DB를 dump | `data_stale` |
 
-결과는 Loki(`{service="backup"}`)로 가고, Grafana 알람 두 개가 걸려 있어요([`alerting/backup.yml`](observability/grafana/provisioning/alerting/backup.yml)): 36시간 동안 성공이 없을 때, 실패 이벤트가 있을 때.
+결과는 Loki(`{service="backup"}`)로 가고, 복구 검증용 Grafana 알람 두 개가 걸려 있어요([`alerting/backup.yml`](observability/grafana/provisioning/alerting/backup.yml)): 36시간 동안 성공이 없을 때, 실패 이벤트가 있을 때.
 
 ```bash
 sudo install -m 755 -D backup/*.sh -t /opt/toss/backup/
@@ -255,6 +275,6 @@ healer/            자가 복구 데몬
 observability/     Loki, Promtail, Prometheus(blackbox), Grafana 대시보드
 chaos/             장애 주입: OOM, 게스트 커널 패닉, 탈출 시도
 automation-ansible/ heal_test.yml, escape_test.yml, restore_test.yml (로컬 검증), gateway.yml (운영 IaC), inventory.ini
-backup/            백업·binlog 보관·격리 복구 검증, saturn_drill.sh 운영 dump 일일 검증, rds/ RDS 복구 훈련 절차
+backup/            백업·binlog 보관·격리 복구 검증, saturn_drill.sh 운영 dump 일일 검증, rds/ RDS 일일 dump·복구 훈련 절차
 legacy/            비교용 레거시 런타임 원본
 ```

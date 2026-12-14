@@ -1,0 +1,14 @@
+[Unit]
+Description=Dump the production RDS onto Saturn (off-site copy)
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# CNF: root-only option file for the read-only backup user (see rds_dump.sh header).
+Environment=CNF=/etc/toss/rds-backup.cnf DUMP_DIR=/srv/backup/rds KEEP=14
+Environment=LOKI=http://127.0.0.1:3100
+ExecStart=/opt/toss/backup/rds/rds_dump.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
