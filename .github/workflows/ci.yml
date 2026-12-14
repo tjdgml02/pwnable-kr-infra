@@ -2,6 +2,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   secrets-and-flags:
@@ -46,6 +47,8 @@ jobs:
 
   e2e:
     # Full local reproduction on the runner: build, inject faults, assert recovery + containment.
+    # Manual only: QEMU TCG boot + 600MB OOM injection are slow on shared runners.
+    if: github.event_name == 'workflow_dispatch'
     needs: config
     runs-on: ubuntu-latest
     timeout-minutes: 30

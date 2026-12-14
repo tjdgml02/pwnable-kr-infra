@@ -110,8 +110,8 @@ open http://127.0.0.1:3000                    # Grafana (로컬 전용 익명 Vi
 | 시나리오 | 주입 방법 | 기대 동작 | 측정 결과 (Apple Silicon + colima x86_64) |
 |---|---|---|---|
 | **컨테이너 탈출 시도** | 가장 약한 fd 컨테이너 안에서 **root로** 9개 탈출 프리미티브 시도 ([`chaos/escape_attempts.sh`](chaos/escape_attempts.sh)) | mount, unshare, rootfs 쓰기, /tmp exec, sysrq, docker.sock, raw socket, 외부 통신, fork 폭주가 모두 차단돼야 함 | **하드닝: 0/9 ALLOWED**, 같은 스크립트를 레거시 방식(`--privileged`)으로 실행: **8/9 ALLOWED** |
-| **OOM** | 메모리 256m 제한인 Python 문제에 개행 없이 600MB 전송 ([`chaos/oom.sh`](chaos/oom.sh)) | PID 1이 OOMKilled(exit 137)로 죽고 → healer 재시작 → 게이트웨이를 통해 배너 응답 | 탐지 **~5초**, MTTR **~10.5초** |
-| **게스트 커널 패닉** | QEMU 커널 문제의 게스트 커널에 sysrq crash 발생 ([`chaos/kernel_panic.sh`](chaos/kernel_panic.sh)) | `Kernel panic - not syncing`이 기록되고 → QEMU 종료(`-no-reboot`) → 컨테이너 종료 → healer 재시작 | 탐지 **~3초**, MTTR **~40초** (대부분 중첩 TCG 에뮬레이션에서의 게스트 부팅 시간) |
+| **OOM** | 메모리 256m 제한인 Python 문제에 개행 없이 600MB 전송 ([`chaos/oom.sh`](chaos/oom.sh)) | PID 1이 OOMKilled(exit 137)로 죽고 → healer 재시작 → 게이트웨이를 통해 배너 응답 | 탐지 **1~5초**, MTTR **6~11초** |
+| **게스트 커널 패닉** | QEMU 커널 문제의 게스트 커널에 sysrq crash 발생 ([`chaos/kernel_panic.sh`](chaos/kernel_panic.sh)) | `Kernel panic - not syncing`이 기록되고 → QEMU 종료(`-no-reboot`) → 컨테이너 종료 → healer 재시작 | 탐지 **3~4초**, MTTR **40~55초** (대부분 중첩 TCG 에뮬레이션에서의 게스트 부팅 시간) |
 
 - `heal_test.yml`은 **Loki API에서 healer 이벤트(heal_restart, heal_recovered)를 조회해서 원인과 MTTR을 assert**해요.
   - 즉 Grafana에 보이는 데이터 자체가 테스트의 근거예요.
@@ -134,10 +134,17 @@ fork || do { ...; exec @exec; }
 ### 스크린샷 (로컬 재현)
 | | |
 |---|---|
-| ![dashboard](docs/screenshots/grafana-dashboard.png) | Grafana 전체: 포트 UP, healer 조치, 원인별 재시작 |
-| ![kernel panic](docs/screenshots/kernel-panic-log.png) | 게스트 커널 `Kernel panic - not syncing` → 자동 복구 |
-| ![escape](docs/screenshots/escape-blocked.png) | 탈출 시도 9/9 BLOCKED |
-| ![ansible](docs/screenshots/heal-test-pass.png) | `heal_test.yml` PASS (원인, MTTR) |
+| ![dashboard](docs/screenshots/grafana-dashboard.png) | Grafana 전체: 포트 UP, healer 조치, 원인별 재시작, 커널 패닉 로그, 탈출 차단 로그, L4 로그 |
+| ![kernel panic](docs/screenshots/kernel-panic-log.png) | 게스트 커널 `Kernel panic - not syncing` → 재부팅(`guest kernel challenge up`) |
+| ![healer](docs/screenshots/healer-events.png) | healer 이벤트: OOMKilled / 커널 패닉 종료 → 재시작 → 복구 (MTTR) |
+| ![escape](docs/screenshots/escape-blocked.png) | 컨테이너 내부 root의 탈출 시도 9/9 BLOCKED |
+
+`heal_test.yml` 실행 결과(로컬, 콜드 스타트):
+```
+"msg": "PASS cause=OOMKilled oom_killed=True detected_in=1.2s MTTR=6.3s (container death -> first healthy E2E probe)"
+"msg": "PASS cause=exited(code=0) oom_killed=False detected_in=4.0s MTTR=54.4s (container death -> first healthy E2E probe)"
+localhost : ok=14  changed=2  unreachable=0  failed=0
+```
 
 ## 5. 문제 유형별 하드닝 프로파일
 
@@ -160,7 +167,7 @@ fork || do { ...; exec @exec; }
   - healer 컴파일, 로그 전송기 자체 테스트
   - shellcheck
   - ansible-lint(production 프로필), syntax-check
-- **e2e**: GitHub runner에서 스택 전체를 띄우고 `escape_test.yml`과 `heal_test.yml` 실행
+- **e2e** (수동 실행 `workflow_dispatch`): GitHub runner에서 스택 전체를 띄우고 `escape_test.yml`과 `heal_test.yml` 실행. QEMU TCG 부팅과 600MB OOM 주입 때문에 오래 걸려서, push마다 돌리지 않아요.
 
 ## 7. 디렉터리
 
