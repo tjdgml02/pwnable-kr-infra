@@ -132,12 +132,21 @@ fork || do { ...; exec @exec; }
 - 레거시 원본과의 비교는 [`legacy/README.md`](legacy/README.md)에 있어요.
 
 ### 스크린샷 (로컬 재현)
-| | |
-|---|---|
-| ![dashboard](docs/screenshots/grafana-dashboard.png) | Grafana 전체: 포트 UP, healer 조치, 원인별 재시작, 커널 패닉 로그, 탈출 차단 로그, L4 로그 |
-| ![kernel panic](docs/screenshots/kernel-panic-log.png) | 게스트 커널 `Kernel panic - not syncing` → 재부팅(`guest kernel challenge up`) |
-| ![healer](docs/screenshots/healer-events.png) | healer 이벤트: OOMKilled / 커널 패닉 종료 → 재시작 → 복구 (MTTR) |
-| ![escape](docs/screenshots/escape-blocked.png) | 컨테이너 내부 root의 탈출 시도 9/9 BLOCKED |
+**Grafana 전체 대시보드**: 포트 UP, healer 조치, 원인별 재시작, 커널 패닉 로그, 탈출 차단 로그, L4 로그
+
+![dashboard](docs/screenshots/grafana-dashboard.png)
+
+**healer 이벤트**: OOMKilled / 커널 패닉 종료 → 재시작 → 복구 (탐지 시간 `detect_s`, 복구 시간 `mttr_s`)
+
+![healer](docs/screenshots/healer-events.png)
+
+**게스트 커널 패닉**: `Kernel panic - not syncing` → 컨테이너 종료 → 재시작 후 `guest kernel challenge up`
+
+![kernel panic](docs/screenshots/kernel-panic-log.png)
+
+**컨테이너 탈출 시도**: 컨테이너 안의 root가 시도한 9가지 모두 BLOCKED (같은 스크립트를 레거시 `--privileged`에서 돌리면 8/9 ALLOWED)
+
+![escape](docs/screenshots/escape-blocked.png)
 
 `heal_test.yml` 실행 결과(로컬, 콜드 스타트):
 ```
