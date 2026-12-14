@@ -166,7 +166,52 @@ localhost : ok=14  changed=2  unreachable=0  failed=0
 
 모든 문제 컨테이너는 `internal: true` 네트워크에 있어요. 인터넷과 호스트 LAN으로 나가는 통신이 없고, 플레이어 트래픽은 gateway(nginx L4)를 통해서만 들어와요.
 
-## 6. CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+## 6. 데이터 보호: 백업과 시점 복구 검증
+
+"백업이 있다"가 아니라 **"원하는 시점의 데이터를 실제로 되살릴 수 있다"**를 확인하는 게 목표예요.
+
+### 🟦[운영] RDS for MySQL
+- 운영 DB는 RDS 자동 백업(스냅샷 + 트랜잭션 로그)으로 시점 복구(PITR)를 해요.
+- 복구 훈련 절차를 스크립트로 정리했어요: [`backup/rds/rds_restore_drill.sh`](backup/rds/rds_restore_drill.sh)
+  1. 원본은 건드리지 않고 **새 인스턴스로** 지정 시점 복구
+  2. 복구 인스턴스는 격리: private 서브넷, 드릴 실행 호스트만 허용하는 보안그룹, 퍼블릭 접근 없음
+  3. available이 될 때까지의 시간(RTO)을 재고, 테이블별 행 수를 확인
+  4. 훈련용 인스턴스 삭제
+- 비밀번호는 SSM Parameter Store에서 읽고, 파일에 두지 않아요.
+- *AWS 리소스가 필요해서 이 레포의 CI에서는 실행하지 않아요.*
+
+### 🟩[로컬 재현] 백업 → 사고 → 시점 복구 → 검증
+같은 원리를 MySQL 컨테이너(합성 데이터만 사용)로 재현해서 Ansible로 검증해요.
+
+| 단계 | 내용 | 코드 |
+|---|---|---|
+| 전체 백업 | `--single-transaction`으로 일관된 스냅샷 + 해당 binlog 위치 기록, sha256, 보관 개수(7개) 정리 | [`backup.sh`](backup/backup.sh) |
+| binlog 보관 | 닫힌 binlog를 DB 호스트 밖으로 복사. 이 주기가 호스트 전체 손실 시 RPO 상한 | [`archive_binlogs.sh`](backup/archive_binlogs.sh) |
+| 복구 검증 | 체크섬 확인 → **네트워크 없는 격리 컨테이너**에 복구 → binlog를 지정 시각까지 재생 → 테이블별 행 수 + `CHECKSUM TABLE` 비교 | [`restore_verify.sh`](backup/restore_verify.sh) |
+
+```bash
+docker compose up -d db loki
+ansible-playbook automation-ansible/restore_test.yml
+```
+
+[`restore_test.yml`](automation-ansible/restore_test.yml) 시나리오:
+1. 전체 백업 → 백업 **이후** 쓰기 100건 (binlog로만 되살릴 수 있는 데이터)
+2. 사고 직전 DB 지문(테이블별 행 수 + 체크섬) 기록 → **`DROP TABLE`** 사고
+3. **손상된 백업은 복구 전에 거부**되는지 확인 (`checksum_mismatch`)
+4. 사고 1초 전 시점으로 격리 복구 → 지문이 **완전히 일치**해야 통과
+5. 검증된 복구본으로 운영 DB를 복원 → 운영 DB 지문도 사고 전과 일치
+6. 결과 이벤트가 Loki에 기록됐는지 확인 (Grafana "Backup / restore drills" 패널)
+
+```
+PASS restored to 2026-12-14 07:34:42 UTC (1s before DROP TABLE): 4 tables / 64159 rows identical
+incl. 100 post-backup writes; corrupted backup rejected; primary repaired
+```
+
+만들면서 테스트가 잡아낸 실패도 기록해 둬요:
+- **binlog 재생이 조용히 실패**: 공식 `mysql:8.4` 이미지에는 `mysqlbinlog`가 없어서 재생 단계가 아무것도 적용하지 않았어요. 명령 자체는 성공으로 끝났지만, 지문 비교에서 `logs` 테이블이 100행 → 0행으로 불일치해 **복구 실패로 잡혔어요.** → 디코딩만 Percona 8.4 이미지(네트워크 없음, 읽기 전용 마운트)로 하고, 파이프 실패도 복구 실패로 처리하게 고쳤어요.
+- **준비 완료 오판**: `docker logs | grep -q`는 grep이 먼저 끝나면 pipefail 때문에 "준비 안 됨"으로 판정돼요(shellcheck SC2337). → 파이프 없이 비교하도록 수정.
+
+## 7. CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 - **secrets-and-flags**
   - gitleaks(전체 커밋 이력)
   - 더미가 아닌 flag 파일이 있거나 실제 플래그 형식이 보이면 빌드 실패
@@ -178,7 +223,7 @@ localhost : ok=14  changed=2  unreachable=0  failed=0
   - ansible-lint(production 프로필), syntax-check
 - **e2e** (수동 실행 `workflow_dispatch`): GitHub runner에서 스택 전체를 띄우고 `escape_test.yml`과 `heal_test.yml` 실행. QEMU TCG 부팅과 600MB OOM 주입 때문에 오래 걸려서, push마다 돌리지 않아요.
 
-## 7. 디렉터리
+## 8. 디렉터리
 
 ```
 challenges/        유형별 대표 문제 4개 (공개 배포용 바이너리 + 더미 플래그)
@@ -186,6 +231,7 @@ gateway/           nginx L4 (로컬/운영 템플릿), sysctl, logrotate, L4 로
 healer/            자가 복구 데몬
 observability/     Loki, Promtail, Prometheus(blackbox), Grafana 대시보드
 chaos/             장애 주입: OOM, 게스트 커널 패닉, 탈출 시도
-automation-ansible/ heal_test.yml, escape_test.yml (로컬 검증), gateway.yml (운영 IaC), inventory.ini
+automation-ansible/ heal_test.yml, escape_test.yml, restore_test.yml (로컬 검증), gateway.yml (운영 IaC), inventory.ini
+backup/            백업·binlog 보관·격리 복구 검증, rds/ 운영 RDS 복구 훈련 절차
 legacy/            비교용 레거시 런타임 원본
 ```

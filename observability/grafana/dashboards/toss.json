@@ -265,6 +265,17 @@
      "expr": "{service=\"gateway\"}"
     }
    ]
+  },
+  {
+   "id": 8,
+   "type": "logs",
+   "title": "Backup / point-in-time restore drills (RTO · fingerprint match)",
+   "datasource": {"type": "loki", "uid": "loki"},
+   "gridPos": {"x": 0, "y": 30, "w": 24, "h": 7},
+   "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+   "targets": [
+    {"refId": "A", "datasource": {"type": "loki", "uid": "loki"}, "expr": "{service=\"backup\"}"}
+   ]
   }
  ],
  "tags": [

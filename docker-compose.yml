@@ -96,6 +96,18 @@ services:
     networks: [edge]
     restart: unless-stopped
 
+  # ---- data protection: local stand-in for RDS (prod: RDS automated backups + PITR) ----
+  db:
+    image: mysql:8.4                  # binlog (ROW) is on by default -> point-in-time recovery
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-local-only}
+    volumes:
+      - ./backup/seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro   # synthetic data only
+      - db:/var/lib/mysql
+    networks: [edge]                  # not published on the host
+    labels: {toss.role: db}
+    restart: unless-stopped
+
 networks:
   chall:
     internal: true                    # challenges have NO egress: no internet, no host LAN
@@ -103,3 +115,4 @@ networks:
 
 volumes:
   loki: {}
+  db: {}

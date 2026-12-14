@@ -1,0 +1,118 @@
+# Data-protection drill (local reproduction): can we bring back the data as it was at a chosen
+# instant? Scenario: someone runs DROP TABLE on the primary after the last full backup.
+#   cd toss && docker compose up -d db loki && ansible-playbook automation-ansible/restore_test.yml
+# 1 full backup -> 2 writes after the backup -> 3 fingerprint ("truth") -> 4 accident (DROP TABLE)
+# -> 5 archive binlogs -> 6 a corrupted backup must be REJECTED -> 7 restore to just before the
+# accident in an isolated container, fingerprint must match -> 8 repair the primary from the
+# verified copy -> 9 the drill result must be in Loki (what Grafana shows).
+- name: Backup / point-in-time restore drill
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir }}/.."
+    bk: "{{ root }}/backup"
+    db: toss-db-1
+    pw: "{{ lookup('env', 'DB_ROOT_PASSWORD') | default('local-only', true) }}"
+    loki: http://127.0.0.1:3100
+    work: "{{ bk }}/data/drill"
+  environment:
+    DB_ROOT_PASSWORD: "{{ pw }}"
+  tasks:
+    - name: Primary DB is ready
+      ansible.builtin.command: docker exec -e MYSQL_PWD={{ pw }} {{ db }} mysql -uroot -N -e "SELECT COUNT(*) FROM pwnable.users"
+      register: ready
+      until: ready.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
+
+    - name: Drill start time
+      ansible.builtin.command: date +%s
+      register: t0
+      changed_when: false
+
+    - name: Work dir
+      ansible.builtin.file: {path: "{{ work }}", state: directory, mode: "0700"}
+
+    - name: 1) Full backup
+      ansible.builtin.command: "{{ bk }}/backup.sh"
+      register: backup
+      changed_when: true
+
+    - name: 2) Writes that happen AFTER the backup (only binlogs can bring these back)
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        for i in $(seq 100); do echo "INSERT INTO pwnable.logs(msg) VALUES ('after-backup write $i');"; done
+        | docker exec -i -e MYSQL_PWD={{ pw }} {{ db }} mysql -uroot
+      args: {executable: /bin/bash}
+      changed_when: true
+
+    - name: 3) Fingerprint of the primary right before the accident (per-table rows + CHECKSUM)
+      ansible.builtin.shell: >-
+        set -o pipefail; source {{ bk }}/lib.sh && fingerprint {{ db }} > {{ work }}/expected.tsv
+        && sleep 1 && date -u '+%F %T'
+      args: {executable: /bin/bash}
+      register: stop_at
+      changed_when: false
+
+    - name: 4) Accident - DROP TABLE on the primary
+      ansible.builtin.shell: sleep 2 && docker exec -e MYSQL_PWD={{ pw }} {{ db }} mysql -uroot -e "DROP TABLE pwnable.solved_logs"
+      changed_when: true
+
+    - name: 5) Ship binlogs off the DB host
+      ansible.builtin.command: "{{ bk }}/archive_binlogs.sh"
+      changed_when: true
+
+    - name: 6) A corrupted backup must be rejected before it is loaded
+      ansible.builtin.shell: |
+        set -eo pipefail
+        cp {{ backup.stdout }} {{ work }}/corrupt.sql.gz
+        printf 'x' | dd of={{ work }}/corrupt.sql.gz bs=1 seek=2000 conv=notrunc 2>/dev/null
+        awk '{print $1 "  corrupt.sql.gz"}' {{ backup.stdout }}.sha256 > {{ work }}/corrupt.sql.gz.sha256
+        {{ bk }}/restore_verify.sh {{ work }}/corrupt.sql.gz
+      args: {executable: /bin/bash}
+      register: corrupt
+      failed_when: corrupt.rc == 0 or 'checksum_mismatch' not in corrupt.stderr
+      changed_when: false
+
+    - name: 7) Point-in-time restore to just before the accident, in an isolated container
+      ansible.builtin.command: "{{ bk }}/restore_verify.sh {{ backup.stdout }} '{{ stop_at.stdout }}' {{ work }}/expected.tsv"
+      environment: {KEEP_RESTORE: "1"}
+      register: restore
+      changed_when: false
+
+    - name: 8) Repair the primary from the verified copy, then it must match the pre-accident fingerprint
+      ansible.builtin.shell: |
+        set -euo pipefail
+        docker exec -e MYSQL_PWD={{ pw }} {{ restore.stdout }} mysqldump -uroot --single-transaction pwnable solved_logs \
+          | docker exec -i -e MYSQL_PWD={{ pw }} {{ db }} mysql -uroot pwnable
+        source {{ bk }}/lib.sh && diff <(fingerprint {{ db }}) {{ work }}/expected.tsv
+      args: {executable: /bin/bash}
+      changed_when: true
+
+    - name: Remove the restore container
+      ansible.builtin.command: docker rm -f {{ restore.stdout }}
+      changed_when: true
+
+    - name: 9) Drill result is in Loki
+      ansible.builtin.uri:
+        url: >-
+          {{ loki }}/loki/api/v1/query_range?direction=backward&limit=5&start={{ t0.stdout }}000000000&query={{
+          '{service="backup", event="restore_verified"}' | urlencode }}
+        return_content: true
+      register: lq
+      until: lq.json.data.result | length > 0
+      retries: 10
+      delay: 2
+
+    - name: Result
+      vars:
+        ev: "{{ (lq.json.data.result | map(attribute='values') | flatten(levels=1) | map('last') | map('from_json')
+                | selectattr('point_in_time', 'ne', 'backup_time') | list)[0] }}"
+      ansible.builtin.assert:
+        that: [ev.fingerprint_match == 'true']
+        success_msg: >-
+          PASS restored to {{ ev.point_in_time }} UTC (1s before DROP TABLE): {{ ev.tables }} tables /
+          {{ ev.rows }} rows identical incl. {{ 100 }} post-backup writes; RTO={{ ev.rto_s }}s;
+          corrupted backup rejected; primary repaired
