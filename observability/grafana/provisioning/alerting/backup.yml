@@ -4,7 +4,7 @@ groups:
   - orgId: 1
     name: backup
     folder: toss
-    interval: 10m
+    interval: 1m
     rules:
       - uid: restore-drill-missing
         title: No successful restore drill in 36h
