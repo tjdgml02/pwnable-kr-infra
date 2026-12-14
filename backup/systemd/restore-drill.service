@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore the newest RDS dump into an isolated container and verify it
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+# Saturn paths; DB_ROOT_PASSWORD is only for the throwaway restore container.
+Environment=DUMP_DIR=/srv/backup/rds STATE=/var/lib/restore-drill/last_counts.tsv
+Environment=LOKI=http://127.0.0.1:3100
+ExecStart=/opt/toss/backup/saturn_drill.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

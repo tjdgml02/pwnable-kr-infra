@@ -1,0 +1,52 @@
+# Restore drill alerts (events come from backup/saturn_drill.sh via Loki {service="backup"}).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: backup
+    folder: toss
+    interval: 10m
+    rules:
+      - uid: restore-drill-missing
+        title: No successful restore drill in 36h
+        condition: C
+        for: 0m
+        noDataState: Alerting      # no event at all = the drill (or the dump) stopped
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange: {from: 129600, to: 0}
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="backup", event="restore_drill_ok"}[36h]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+      - uid: restore-drill-failed
+        title: Restore drill failed
+        condition: C
+        for: 0m
+        noDataState: OK
+        execErrState: Alerting
+        annotations:
+          summary: 'Check {service="backup", event="restore_drill_failed"} for the reason'
+        data:
+          - refId: A
+            relativeTimeRange: {from: 86400, to: 0}
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="backup", event="restore_drill_failed"}[24h]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]

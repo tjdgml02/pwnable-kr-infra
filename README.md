@@ -180,6 +180,29 @@ localhost : ok=14  changed=2  unreachable=0  failed=0
 - 비밀번호는 SSM Parameter Store에서 읽고, 파일에 두지 않아요.
 - *AWS 리소스가 필요해서 이 레포의 CI에서는 실행하지 않아요.*
 
+### 🟦[운영 적용용] Saturn 일일 복구 검증
+운영 RDS 전체 dump는 교내 Saturn 서버에 보관해요. 이 dump가 **실제로 쓸 수 있는지**를 매일 확인해요: [`backup/saturn_drill.sh`](backup/saturn_drill.sh) + [`systemd/`](backup/systemd)
+
+| 검사 | 잡아내는 문제 | 실패 사유 |
+|---|---|---|
+| 최신 dump가 8일 이내 | dump 작업이 조용히 멈춤 | `dump_too_old` |
+| 끝에 `-- Dump completed` 표시 | 전송 중 잘린 dump | `dump_truncated` |
+| 네트워크 없는 컨테이너에 실제 복구 | 복구 자체가 안 되는 dump | `load_error` |
+| 필수 테이블(users·tasks·solved_logs)에 행이 있음 | 빈 dump, 잘못된 스키마 | `required_table_empty` |
+| 지난 성공 대비 행 수가 1% 넘게 줄지 않음 | 일부 테이블만 들어간 dump | `table_shrank` |
+| 마지막 풀이 기록이 dump 시각과 48시간 이내 | 오래된 데이터·엉뚱한 DB를 dump | `data_stale` |
+
+결과는 Loki(`{service="backup"}`)로 가고, Grafana 알람 두 개가 걸려 있어요([`alerting/backup.yml`](observability/grafana/provisioning/alerting/backup.yml)): 36시간 동안 성공이 없을 때, 실패 이벤트가 있을 때.
+
+```bash
+sudo install -m 755 -D backup/*.sh -t /opt/toss/backup/
+sudo cp backup/systemd/restore-drill.* /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now restore-drill.timer
+sudo systemctl start restore-drill.service && journalctl -u restore-drill -n 20   # 첫 실행 확인
+```
+
+로컬 테스트(합성 데이터, RDS 형식 dump: `.sql`, sha256 없음, CREATE DATABASE 없음): 정상 dump 통과, 잘린 dump·오래된 dump·2020년 데이터만 있는 dump·행 수가 줄어든 dump 모두 해당 사유로 실패했어요.
+
 ### 🟩[로컬 재현] 백업 → 사고 → 시점 복구 → 검증
 같은 원리를 MySQL 컨테이너(합성 데이터만 사용)로 재현해서 Ansible로 검증해요.
 
@@ -232,6 +255,6 @@ healer/            자가 복구 데몬
 observability/     Loki, Promtail, Prometheus(blackbox), Grafana 대시보드
 chaos/             장애 주입: OOM, 게스트 커널 패닉, 탈출 시도
 automation-ansible/ heal_test.yml, escape_test.yml, restore_test.yml (로컬 검증), gateway.yml (운영 IaC), inventory.ini
-backup/            백업·binlog 보관·격리 복구 검증, rds/ 운영 RDS 복구 훈련 절차
+backup/            백업·binlog 보관·격리 복구 검증, saturn_drill.sh 운영 dump 일일 검증, rds/ RDS 복구 훈련 절차
 legacy/            비교용 레거시 런타임 원본
 ```
